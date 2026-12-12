@@ -130,7 +130,7 @@ p3$xgb_grid |> knitr::kable(digits = 4)
 p3$xgb_grid |> group_by(depth) |> summarise(mean_val_rmse = mean(val_rmse)) |> knitr::kable(digits = 4)
 ```
 
-**3.2.** The grid tries 12 combinations. The chosen combination is depth = 2, learning rate = 0.3 and 100 rounds, with a validation RMSE of 0.315 GW. Shallow trees do better than deep ones. The average validation RMSE is 0.336 at depth 2 compared to  0.348 at depth 4 and 0.367 at depth 6. Every depth 6 model ranks in the bottom five. Deep trees split on very specific combinations of features and overfit, while shallow trees capture the main temperature and day-of-week effects and generalize better.
+**3.2.** The grid tries 12 combinations. The chosen combination is depth = 2, learning rate = 0.3 and 100 rounds, with a validation RMSE of 0.315 GW. Shallow trees do better than deep ones. The average validation RMSE is 0.336 at depth 2 compared to 0.348 at depth 4 and 0.367 at depth 6. Every depth 6 model ranks in the bottom five. Deep trees split on very specific combinations of features and overfit, while shallow trees capture the main temperature and day-of-week effects and generalize better.
 
 ### 3.3 The horse race
 
@@ -158,7 +158,7 @@ p3$elec_fc |>
 max(elec$Temp[year(elec$Date) <= 2013])
 ```
 
-**3.3b.** The highest peak in 2012-2013 was 8.90 GW. In 2014 January 14-17 and January 28 they were higher with maximum temperatures of 41.4-43.2 degrees celcius. All five were hotter than any day in the training data, where the maximum was 40.6 degrees Celsius. The tree models under predicted these days. The forest forecasts were 7.67-8.08 GW and boosting was 8.19-8.68 GW. Neither model forecasted above the record. The quadratic regression, on the other hand, forecasted 9.22-10.9 GW whhich matches the January 28th peak. This follows from how trees forecast. A tree's prediction is an average of training observations in a leaf, so a forest or boosted model can't forecast above the range of peaks it saw in training. For a grid operator, underforecasting a peak means too little generating capacity and risks blackouts. OVerforecasting means some reserve goes unused. The regressions errors are much less dangerous that the trees errors in this sense. 
+**3.3b.** The highest peak in 2012-2013 was 8.90 GW. In 2014 January 14-17 and January 28 they were higher with maximum temperatures of 41.4-43.2 degrees celcius. All five were hotter than any day in the training data, where the maximum was 40.6 degrees Celsius. The tree models under predicted these days. The forest forecasts were 7.67-8.08 GW and boosting was 8.19-8.68 GW. Neither model forecasted above the record. The quadratic regression, on the other hand, forecasted 9.22-10.9 GW whhich matches the January 28th peak. This follows from how trees forecast. A tree's prediction is an average of training observations in a leaf, so a forest or boosted model can't forecast above the range of peaks it saw in training. For a grid operator, underforecasting a peak means too little generating capacity and risks blackouts. OVerforecasting means some reserve goes unused. The regressions errors are much less dangerous that the trees errors in this sense.
 
 ### 3.4 Feature engineering: yesterday's temperature
 
@@ -169,4 +169,86 @@ elec_accuracy(left_join(select(p3$elec_fc, Date, Actual, quadratic, boosting),
                         by = "Date")) |> knitr::kable(digits = 4)
 ```
 
-**3.4.** Adding yesterday's temperature lowers the quadratic regression's RMSE from 0.337 to 0.272 (19% better) and boosting's from 0.318 to 0.300 (6% better). The quadratic regression with the new feature is now the best model overall (RMSE 0.272, MAE 0.191), beating boosting with the same feature (0.300).  Building better features from knowledge of the problem is more important than choosing a fancier model, and a simple model with the right inputs can beat a flexible one.
+**3.4.** Adding yesterday's temperature lowers the quadratic regression's RMSE from 0.337 to 0.272 (19% better) and boosting's from 0.318 to 0.300 (6% better). The quadratic regression with the new feature is now the best model overall (RMSE 0.272, MAE 0.191), beating boosting with the same feature (0.300). Building better features from knowledge of the problem is more important than choosing a fancier model, and a simple model with the right inputs can beat a flexible one.
+
+## Forecasting Recessions
+
+```{r}
+rec_fc_3 <- readRDS("results/rec_fc_3.rds")
+rec_fc_12 <- readRDS("results/rec_fc_12.rds")
+score <- function(fc) {
+  fc |>
+    pivot_longer(bench:forest, names_to = "Model", values_to = "p") |>
+    group_by(Model) |>
+    summarise(Brier = mean((y - p)^2),
+              AUC = as.numeric(auc(y, p, quiet = TRUE)))
+}
+```
+
+### 4.3 Brier scores and AUC
+
+**Horizon h = 3 months**
+
+```{r}
+score(rec_fc_3) |> arrange(Brier) |> knitr::kable(digits = 4)
+```
+
+**Horizon h = 12 months**
+
+```{r}
+score(rec_fc_12) |> arrange(Brier) |> knitr::kable(digits = 4)
+```
+
+**4.3a.** The unemployment change is the best predictor at h = 3 with a Brier score of 0.0819 versus 0.0965 for the benchmark and 0.884 for AUC. The term spread is best at h =12 Brier of 0.0843 versus 0.0924 for the benchmark, and 0.815 for AUC. Neither beats the benchmark's Brier score at both horizons (the term spread loses at h=3 and unemployment change loses at h=12). The Logit with both predictors beats the benchmark at both horizons.The best predictor changes with the horizon because unemployment change and term spread measure different things. Change in unemployment essentially signals whether a recession is already beginning. Term spread is a leading indicator; a flat or inverted yield curve indicates tight monetary policy and expected slowdowns which hit the economy with a lag. Term spread works at long horizons, while change in unemployment works at short horizons. 
+
+```{r}
+read_csv("data/recession_data.csv", show_col_types = FALSE) |>
+  filter(date >= as.Date("1954-01-01")) |>
+  summarise(recession_starts = sum(USREC == 1 & lag(USREC, default = 0) == 0),
+            recession_months = sum(USREC)) |>
+  knitr::kable()
+```
+
+**4.3b.** The random forest does worse than the best logit at both horizons. At h = 3 its Brier score is 0.0917 versus 0.0819 for the unemployment logit, and at h = 12 it is 0.0937 versus 0.0843 for the term-spread logit, which is even worse than the no-predictor benchmark (0.0924). Its AUCs (0.823 and 0.757) are also below the best logits'. A flexible model has trouble here because there are very few recessions to learn from: only 11 recession episodes (108 recession months) since 1954, and only about five of them fall in the first training sample ending in 1979. A forest needs many examples to learn the shape of a relationship. With so few, it memorizes the particular values of the predictors during past recessions and produces jumpy probabilities, which the Brier score penalizes heavily when they are wrong. The logit imposes a smooth, one-directional relationship (for example, faster-rising unemployment always means a higher recession probability). That restriction is less flexible, but with scarce data its lower variance outweighs its bias.
+
+### 4.4 A closer look at the short horizon
+
+```{r}
+rec_fc_3 |>
+  ggplot(aes(target)) +
+  geom_area(aes(y = y), fill = "grey85") +
+  geom_line(aes(y = logit_unemp), color = "#D55E00") +
+  labs(title = "Probability of Recession in Three Months, Logit with Unemployment Change",
+       x = "Month being forecast", y = "Probability") +
+  theme_minimal()
+```
+
+**4.4a.** The forecast mostly rises once a recession is already under way rather than giving warning before it begins. In each recession since 1980, the probability stays low until around the start of the shaded period and then climbs as unemployment rises, often staying elevated after the recession has ended. This limits its value for as a tool to prepare for and prevent recessions. Monetary and fiscal policy affect the economy with long lags, so by the time this forecast indicates any issue, the recession will likely have started. A leading indicator like the term spread would be of better use by policymakers for prevention.
+
+```{r}
+roc_3 <- roc(rec_fc_3$y, rec_fc_3$logit_unemp, quiet = TRUE)
+plot(roc_3, legacy.axes = TRUE)
+
+rec_fc_3 |>
+  mutate(bin = cut(logit_unemp, c(0, 0.1, 0.2, 0.4, 1))) |>
+  group_by(bin) |>
+  summarise(months = n(),
+            avg_forecast = mean(logit_unemp),
+            share_recession = mean(y)) |>
+  knitr::kable(digits = 3)
+```
+
+**4.4b.** The ROC curve sits well above the 45 degree line (AUC 0.884), so these forecasts rank recession months above non-recession months well. The calibration is mixed.The forecasts are too high compared to actual recession months (0.069 average forecast vs 0.4% actual). In the 0.1 to 0.2 group, the average forecast 0.134 us close to the actual share of 0.118; calibration is good. In the 0.2 to 0.4 group, the average forecast is 0.278 but recessions occurred 44.7% of the time (forecasts are too low). In the top group, 0.4 to 1, the average forecast is 0.609 but recessions occurred only 41.7% of the time, so forecasts are too high. The two top groups contain less months (47 and 24) so their shares are noisy.
+
+```{r}
+rec_fc_3 |>
+  summarise(TPR = mean(logit_unemp[y == 1] > 0.25),
+            FPR = mean(logit_unemp[y == 0] > 0.25)) |>
+  knitr::kable(digits = 3)
+```
+
+**4.4c.** The true positive rate is 0.491. In 49.1% of the months that turned out to be recession months, the forecast was above 25%, so the manufacturer would have cut back production plans in time. In the other 50.9% of recession months, it would have been unprepared. The false positive rate is 0.058: in 5.8% of non-recession months, the forecast was above 25%, so the manufacturer would have unnecessarily cut production and lost sales. If a missed recession is much more costly than a false alarm, the manufacturer should lower the threshold below 25%. A lower threshold triggers cutbacks more often, which raises the true positive rate (fewer costly misses) at the cost of a higher false positive rate (which are cheap by comparison).
+
+## Reflection
+
+Going into this problem set, I expected the machine learning methods to win every horse race, but the results were more mixed than that. The lasso did beat the AR(1) for unemployment, cutting RMSE by 11% by sorting through many useful predictors, yet for housing starts the simple AR(1) did just as well. In the electricity race, boosting won at first, but I was suprised at how badly the tree methods missed the record heat-wave days, and how adding a single sensible feature (yesterday's temperature) caused a plain quadratic regression beat everything. For recessions, the simple logits beat the random forest, which makes sense given that there were only about ten recessions to learn from. My takeaway is that machine learning is worth it when there is a lot of data, lots of possible predictors, and we're forecasting situations similar to ones we've seen before. When data is limited, events are rare, or we're predicting something more extreme than anything in the past, a simpler model with good features works better.
