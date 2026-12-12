@@ -1,0 +1,97 @@
+---
+title: "Problem Set 5"
+author: "Georgia Gould"
+date: 12/11/2026
+format:
+  html:
+    toc: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+**GitHub repo:**\<https://github.com/georgiagouldd/ec422_ps5_gould\>
+
+```{r}
+#| label: Setup
+library(tidyverse)
+library(fpp3)
+library(glmnet)
+library(ranger)
+library(xgboost)
+library(pROC)
+```
+
+## Penalized Regression
+
+### 2.1 The Data
+
+```{r}
+fm <- read_csv("data/fredmd_transformed.csv", show_col_types = FALSE)
+fm_u <- fm |> mutate(y_next = lead(UNRATE)) |> filter(!is.na(y_next))
+y <- fm_u$y_next
+train <- fm_u$date < as.Date("1979-12-01")
+val   <- fm_u$date >= as.Date("1979-12-01") & fm_u$date < as.Date("1989-12-01")
+c(train_mean = mean(y[train]), val_mean = mean(y[val]))
+```
+
+**2.1b.** The mean monthly change in unemployment is 0.0025 percentage points in the training sample and -0.005 in the validation sample. These are both really close to zero. This tells us that the rate ended each sample close to where it started (since mean of a change is (last level - first level)/number of months). It started at about 5.4% to 6% from 1960-1979 then back to around 5.4% from 1980-1989. Unemployment rose and fell with the business cycle, but showed no lasting trend.
+
+### 2.2 Choosing lambda
+
+```{r}
+p2 <- readRDS("results/part2_unrate.rds")
+ggplot(p2$validation, aes(lambda, rmse, color = method)) +
+  geom_line() +
+  scale_x_log10() +
+  labs(title = "Validation RMSE, 1980-1989",
+       x = "lambda (log scale)", y = "RMSE", color = NULL) +
+  theme_minimal()
+c(lasso = p2$lam_lasso, ridge = p2$lam_ridge)
+```
+
+The chosen value for lasso is 0.0126 and 0.287 for ridge. When lambda is large, the penalty pushes every slope closer to zero. This means each model ignores the predictors and just forecasts the training mean every month. The flat stretch on the right of the plot displays this, and it forecasts poorly because it under fits.
+
+### 2.3 Which variables does the lasso keep?
+
+```{r}
+p2$kept |> knitr::kable(digits = 4)
+nrow(p2$kept)
+```
+
+The lasso keeps 19 of the 121 series. The five largest coefficients are on USTPU, NDMANEMP, IPMAT, HOUSTW, and CUSR0000SAS. Faster growth in employment (USTPU & NSMANEMP), industrial production (IPMAT), and more housing starts (HOUSTW) make sense. All of these signal a strengthening economy and falling unemployment next month. The positive sign on services inflation (CUSR0000SAS) makes less sense since a simple phillips curve shows an opposite relationship. UNRATE is not among the kept series. Last months change in unemployment provides less useful information when we add indicators like payroll employment and claims.
+
+### 2.4 The horse race
+
+```{r}
+p2$unrate_results |> knitr::kable(digits = 4)
+length(p2$e_ar)
+(1 - min(p2$unrate_results$RMSE) / p2$unrate_results$RMSE[1]) * 100
+```
+
+**2.4a.** There are 360 forecasts (Jan 1990 - Dec 2019). The lasso has the lowest RMSE and MAE (0.136 and 0.107 respectively), compared to 0.144 and 0.111 for ridge and 0.152 and 0.116 for AR(1). It cuts RMSE by 11% relative to AR(1).
+
+```{r}
+forecast::dm.test(p2$e_ar, p2$e_lasso, h = 1, power = 2)
+```
+
+**2.4b.** The Diebold Mariano statistic is 3.80 with a p value of 0.0002. We reject the null hypothesis of equal accuracy at the 1% level, so the improvement of lasso over AR(1) is statistically significant. (Not just luck in the test sample).
+
+```{r}
+ggplot(p2$nkept_df, aes(date, n_kept)) +
+  geom_line() +
+  labs(title = "Number of predictors kept by the lasso, by forecast origin",
+       x = "Forecast origin", y = "Series kept (of 121)") +
+  theme_minimal()
+```
+
+**2.4c.** The lasso keeps a range of 15 to 24 series in each training sample. This tells us that the lasso's predictor choice is not very stable. The lasso is not very reliable in finding which variables drive unemployment.
+
+### 2.5 Sparse vs. dense: housing starts
+
+```{r}
+readRDS("results/part2_race_both.rds") |> knitr::kable(digits = 4)
+```
+
+For housing starts, the lasso and AR(1) roughly match one another (RMSE 0.0761 vs 0.0765), and ridge does much worse (RMSE 0.102 \~33% higher than AR(1). Log housing starts are very persistent, so the right forecast will be close to an estimate where next month is roughly equal to this month (i.e a coefficient near 1 on this month's HOUST and almost nothing else). That is a sparse problem. The lasso and AR(1) can set most coefficient to zero while keeping large ones, but ridge can't. It shrinks every coefficient and spreads weight across many correlated housing series, pulling the coefficient on HOUST well below 1, so its forecasts drift toward the sample mean. Ridge would work better in a dense problem.
