@@ -95,3 +95,78 @@ readRDS("results/part2_race_both.rds") |> knitr::kable(digits = 4)
 ```
 
 For housing starts, the lasso and AR(1) roughly match one another (RMSE 0.0761 vs 0.0765), and ridge does much worse (RMSE 0.102 \~33% higher than AR(1). Log housing starts are very persistent, so the right forecast will be close to an estimate where next month is roughly equal to this month (i.e a coefficient near 1 on this month's HOUST and almost nothing else). That is a sparse problem. The lasso and AR(1) can set most coefficient to zero while keeping large ones, but ridge can't. It shrinks every coefficient and spreads weight across many correlated housing series, pulling the coefficient on HOUST well below 1, so its forecasts drift toward the sample mean. Ridge would work better in a dense problem.
+
+## Peak Electricity Demand
+
+### 3.1 The data
+
+```{r}
+elec <- vic_elec |>
+  index_by(Date = as_date(Time)) |>
+  summarise(Peak = max(Demand) / 1e3,
+            Temp = max(Temperature),
+            Holiday = any(Holiday)) |>
+  mutate(Day = wday(Date, label = TRUE),
+         Lag1 = lag(Peak, 1),
+         Lag7 = lag(Peak, 7),
+         TempLag1 = lag(Temp, 1)) |>
+  filter(!is.na(Lag7)) |>
+  as_tibble()
+
+ggplot(elec, aes(Temp, Peak)) +
+  geom_point(alpha = 0.4) +
+  labs(title = "Daily peak electricity demand vs. daily maximum temperature, Victoria 2012-2014",
+       x = "Daily maximum temperature (C)", y = "Peak half-hourly demand (GW)") +
+  theme_minimal()
+```
+
+**3.1b.** The relationship is U-shaped, with peak demand lowest on mild days (around 18-22 degrees Celsius). It rises more steadily on colder days and has a very stark increase on hot days. The highest peak is above 9 GW when the temperature passes 40 degrees Celsius. The hot side is much steeper because peak heat hits at the same time most days, meaning nearly every building runs its air conditioning at the same time in the late afternoon. At the bottom of the U, neither AC nor heating are needed.
+
+### 3.2 Tuning boosting
+
+```{r}
+p3 <- readRDS("results/part3_elec.rds")
+p3$xgb_grid |> knitr::kable(digits = 4)
+p3$xgb_grid |> group_by(depth) |> summarise(mean_val_rmse = mean(val_rmse)) |> knitr::kable(digits = 4)
+```
+
+**3.2.** The grid tries 12 combinations. The chosen combination is depth = 2, learning rate = 0.3 and 100 rounds, with a validation RMSE of 0.315 GW. Shallow trees do better than deep ones. The average validation RMSE is 0.336 at depth 2 compared to  0.348 at depth 4 and 0.367 at depth 6. Every depth 6 model ranks in the bottom five. Deep trees split on very specific combinations of features and overfit, while shallow trees capture the main temperature and day-of-week effects and generalize better.
+
+### 3.3 The horse race
+
+```{r}
+elec_accuracy <- function(fc) {
+  fc |>
+    pivot_longer(-c(Date, Actual), names_to = "Model", values_to = "Forecast") |>
+    group_by(Model) |>
+    summarise(RMSE = sqrt(mean((Actual - Forecast)^2)),
+              MAE = mean(abs(Actual - Forecast))) |>
+    arrange(RMSE)
+}
+elec_accuracy(p3$elec_fc) |> knitr::kable(digits = 4)
+```
+
+**3.3a.** 1. boosting (0.318 GW), 2. the quadratic regression (0.337), 3. the random forest (0.339), 4. the linear regression (0.489) and 5. the seasonal random walk (0.862). MAE gives the same order. Boosting wins, and the quadratic regression and the forest are basically tied. The seasonal random walk is worst because it ignores temperature, and peak demand depends heavily on the day's weather. Adding a squared temperature term cuts the linear regression's RMSE by roughly a third, confirming the curve in the scatter plot.
+
+```{r}
+max(elec$Peak[year(elec$Date) <= 2013])
+p3$elec_fc |>
+  filter(Actual > max(elec$Peak[year(elec$Date) <= 2013])) |>
+  left_join(select(elec, Date, Temp), by = "Date") |>
+  select(Date, Temp, Actual, quadratic, forest, boosting) |>
+  knitr::kable(digits = 3)
+max(elec$Temp[year(elec$Date) <= 2013])
+```
+
+**3.3b.** The highest peak in 2012-2013 was 8.90 GW. In 2014 January 14-17 and January 28 they were higher with maximum temperatures of 41.4-43.2 degrees celcius. All five were hotter than any day in the training data, where the maximum was 40.6 degrees Celsius. The tree models under predicted these days. The forest forecasts were 7.67-8.08 GW and boosting was 8.19-8.68 GW. Neither model forecasted above the record. The quadratic regression, on the other hand, forecasted 9.22-10.9 GW whhich matches the January 28th peak. This follows from how trees forecast. A tree's prediction is an average of training observations in a leaf, so a forest or boosted model can't forecast above the range of peaks it saw in training. For a grid operator, underforecasting a peak means too little generating capacity and risks blackouts. OVerforecasting means some reserve goes unused. The regressions errors are much less dangerous that the trees errors in this sense. 
+
+### 3.4 Feature engineering: yesterday's temperature
+
+```{r}
+elec_accuracy(p3$elec_fc2) |> knitr::kable(digits = 4)
+elec_accuracy(left_join(select(p3$elec_fc, Date, Actual, quadratic, boosting),
+                        select(p3$elec_fc2, Date, quadratic_templag, boosting_templag),
+                        by = "Date")) |> knitr::kable(digits = 4)
+```
+
+**3.4.** Adding yesterday's temperature lowers the quadratic regression's RMSE from 0.337 to 0.272 (19% better) and boosting's from 0.318 to 0.300 (6% better). The quadratic regression with the new feature is now the best model overall (RMSE 0.272, MAE 0.191), beating boosting with the same feature (0.300).  Building better features from knowledge of the problem is more important than choosing a fancier model, and a simple model with the right inputs can beat a flexible one.
