@@ -93,7 +93,6 @@ unrate_results
 length(origins)                                                   # number of forecasts
 (1 - unrate_results$RMSE[unrate_results$Model == "Lasso"] /
      unrate_results$RMSE[unrate_results$Model == "AR(1)"]) * 100   # % RMSE cut vs AR(1)
-# (swap "Lasso" for "Ridge" if ridge is the winner)
 
 # 2.4b
 forecast::dm.test(e_ar, e_lasso, h = 1, power = 2)
@@ -265,9 +264,9 @@ elec_accuracy(left_join(select(elec_fc, Date, Actual, quadratic, boosting),
 saveRDS(list(xgb_grid = xgb_grid, best = best, elec_fc = elec_fc, elec_fc2 = elec_fc2),
         "results/part3_elec.rds")
 
-# PART 4 -- Forecasting recessions
+# PART 4- Forecasting recessions
 
-# 4.1 Data 
+# 4.1 Data
 ids <- c("USREC", "GS10", "TB3MS", "UNRATE")
 rec_raw <- map(ids, \(id) fredr(series_id = id) |>
                  select(date, value) |>
@@ -277,7 +276,7 @@ write_csv(rec_raw, "data/recession_data.csv")
 
 rec_raw <- read_csv("data/recession_data.csv", show_col_types = FALSE)
 
-# 4.2 Horse race at horizon h
+#4.2 Horse race at horizon h
 rec_race <- function(h) {
   d <- rec_raw |>
     mutate(term = GS10 - TB3MS,
@@ -314,7 +313,7 @@ rec_fc_12 <- rec_race(12)
 saveRDS(rec_fc_3, "results/rec_fc_3.rds")
 saveRDS(rec_fc_12, "results/rec_fc_12.rds")
 
-# 4.3 Brier and AUC
+# 4.3 Brier scores and AUC
 score <- function(fc) {
   fc |>
     pivot_longer(bench:forest, names_to = "Model", values_to = "p") |>
@@ -325,12 +324,12 @@ score <- function(fc) {
 score(rec_fc_3)
 score(rec_fc_12)
 
-# 4.3b helper: how many recessions (start months) are in the full sample?
+# 4.3b helper: how many recessions since 1954
 rec_raw |> filter(date >= as.Date("1954-01-01")) |>
   summarise(recession_starts = sum(USREC == 1 & lag(USREC, default = 0) == 0),
             recession_months = sum(USREC))
 
-# 4.4 Short horizon close-up
+# 4.4 A closer look at the short horizon
 # 4.4a
 rec_fc_3 |>
   ggplot(aes(target)) +
@@ -350,8 +349,8 @@ rec_fc_3 |>
   summarise(months = n(),
             avg_forecast = mean(logit_unemp),
             share_recession = mean(y))
-
 # 4.4c
 rec_fc_3 |>
   summarise(TPR = mean(logit_unemp[y == 1] > 0.25),
             FPR = mean(logit_unemp[y == 0] > 0.25))
+
